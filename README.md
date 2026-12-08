@@ -4,7 +4,7 @@ Reads the flash of an MSP430 with the original CPU core (1xx/2xx/4xx, JTAG ID 0x
 e.g. MSP430G2xx) over Spy-Bi-Wire.
 
 It runs on any Zephyr board with two free 3.3 V GPIOs, selected in the devicetree. It was
-tested on a Nucleo-F756ZG and an Arduino Due.
+tested on a Nucleo-F756ZG, a Nucleo-H745ZI-Q and an Arduino Due.
 
 It prints the info memory (0x1000–0x10FF) and main flash (0xE000–0xFFFF) as Intel HEX on the
 `zephyr,console` UART.
@@ -16,12 +16,12 @@ This whole project was vibe-coded, do not use for reference.
 
 ## Wiring
 
-| Arduino header | Nucleo-F756ZG | nRF52 DK | Arduino Due | Target            | Pad label (typical) |
-|----------------|---------------|----------|-------------|-------------------|---------------------|
-| D3             | PE13          | P0.14    | PC28        | TEST / SBWTCK     | TEST                |
-| D2             | PF15          | P0.13    | PB25        | RST/NMI / SBWTDIO | TDIO, RST           |
-| 3V3            |               |          |             | DVCC              | VCC                 |
-| GND            |               |          |             | DVSS              | GND                 |
+| Arduino header | Nucleo-F756ZG | Nucleo-H745ZI-Q | nRF52 DK | Arduino Due | Target            | Pad label (typical) |
+|----------------|---------------|-----------------|----------|-------------|-------------------|---------------------|
+| D3             | PE13          | PE13            | P0.14    | PC28        | TEST / SBWTCK     | TEST                |
+| D2             | PF15          | PG14            | P0.13    | PB25        | RST/NMI / SBWTDIO | TDIO, RST           |
+| 3V3            |               |                 |          |             | DVCC              | VCC                 |
+| GND            |               |                 |          |             | DVSS              | GND                 |
 
 - Power the target from the probe board's 3V3 only. Remove the target's battery or USB/charge
   supply so it is not powered from two sources. If the target must keep its own supply,
@@ -62,8 +62,9 @@ west flash
 
 ## Record the firmware dump
 
-The dump runs once at boot and takes about 25 s. Start capturing, then reset the probe board
-(press its reset button, or reflash):
+The dump runs once, 12 s after boot so the host (and ModemManager probing the new port) can
+settle after USB enumeration, and takes about 6–25 s. Start capturing, then reset the probe
+board (press its reset button, or reflash):
 
 ```bash
 stty -F /dev/ttyACM0 115200 raw -echo
