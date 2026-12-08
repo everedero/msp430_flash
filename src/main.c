@@ -50,6 +50,7 @@ int main(void)
 	if (!device_is_ready(uart)) {
 		return -ENODEV;
 	}
+	k_msleep(12000); /* let the host (and ModemManager probing) settle after USB enumeration */
 
 	ret = jtag430_get_device(&dev_id);
 	if (ret == -EACCES) {

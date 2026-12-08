@@ -319,11 +319,11 @@ static void write_word(uint16_t addr, uint16_t data)
 	release_cpu();
 }
 
+/* Word read, CPU must already be halted */
 uint16_t jtag430_read_word(uint16_t addr)
 {
 	uint16_t v;
 
-	halt_cpu();
 	set_tclk(0);
 	ir_shift(IR_CNTRL_SIG_16BIT);
 	dr_shift16(0x2409); /* word read */
@@ -333,7 +333,7 @@ uint16_t jtag430_read_word(uint16_t addr)
 	set_tclk(1);
 	set_tclk(0);
 	v = dr_shift16(0x0000);
-	release_cpu();
+	set_tclk(1);
 	return v;
 }
 
@@ -363,6 +363,9 @@ static int execute_por(void)
 	id = ir_shift(IR_ADDR_CAPTURE);
 	set_tclk(1);
 	write_word(0x0120, 0x5A80); /* WDTCTL: stop the target watchdog */
+	/* Keep the CPU halted for the whole dump: firmware running between reads may enter a
+	 * low-power mode with MCLK off, after which the CPU never reaches instruction fetch. */
+	halt_cpu();
 	return id == JTAG_ID ? 0 : -EIO;
 }
 
@@ -412,7 +415,9 @@ int jtag430_get_device(uint16_t *dev_id)
 		return -ETIMEDOUT;
 	}
 
+	halt_cpu();
 	*dev_id = __builtin_bswap16(jtag430_read_word(0x0FF0));
+	release_cpu();
 
 	if (execute_por()) {
 		stop_jtag();
