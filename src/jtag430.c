@@ -1,6 +1,6 @@
 /*
  * Spy-Bi-Wire JTAG access to the original MSP430 CPU core (1xx/2xx/4xx, JTAG ID 0x89).
- * Read-only subset ported from TI SLAU320 Replicator430 (JTAGfunc430.c / LowLevelFunc430.c,
+ * Read path, main flash erase and write ported from TI SLAU320 Replicator430 (JTAGfunc430.c / LowLevelFunc430.c,
  * Copyright (C) 2016 Texas Instruments Incorporated, BSD-3-Clause) via ddcc/Replicator430.
  */
 #include <errno.h>
@@ -38,10 +38,15 @@ static bool tclk_saved = true;
  * not used: its call overhead is several us on some MCUs, too coarse for the 7 us limit. */
 static uint32_t dly_loops;
 
+static inline void spin(uint32_t loops)
+{
+	for (volatile uint32_t i = loops; i; i--) {
+	}
+}
+
 static inline void dly(void)
 {
-	for (volatile uint32_t i = dly_loops; i; i--) {
-	}
+	spin(dly_loops);
 }
 
 static uint32_t cycles_to_ns(uint32_t cycles)
@@ -252,6 +257,69 @@ static int check_timing(void)
 	return 0;
 }
 
+#ifdef CONFIG_SBW_FLASH_WRITE
+/* TCLK clocks the target's flash timing generator during erase and write: 257-476 kHz */
+#define STROBE_TARGET_NS 2667 /* 375 kHz */
+#define STROBE_MIN_NS    2101 /* 476 kHz */
+#define STROBE_MAX_NS    3891 /* 257 kHz */
+
+static uint32_t strobe_loops;
+
+/* TCLK pulses: SBWTDIO low then high while SBWTCK stays high. Returns the mean period in ns.
+ * IRQs stay locked for the whole burst (about 30 ms for a main erase). */
+static uint32_t strobe_burst(uint32_t n)
+{
+	unsigned int key = irq_lock();
+	uint32_t t0 = k_cycle_get_32();
+
+	for (uint32_t i = n; i; i--) {
+		dio_set(0);
+		spin(strobe_loops);
+		dio_set(1);
+		spin(strobe_loops);
+	}
+	t0 = k_cycle_get_32() - t0;
+	irq_unlock(key);
+	return cycles_to_ns(t0) / n;
+}
+
+/* Calibrate the strobe delay, GPIO call overhead included, then check the resulting rate.
+ * Runs before SBW entry; start_jtag() resets the TEST logic afterwards. */
+static int check_strobes(void)
+{
+	uint32_t base, slope, ns;
+
+	drive_pins();
+	tck_set(1);
+	strobe_loops = 0;
+	(void)strobe_burst(100); /* warm the instruction cache */
+	base = strobe_burst(1000);
+	strobe_loops = 100;
+	slope = strobe_burst(1000) - base; /* ns per 100 loops */
+	strobe_loops = base < STROBE_TARGET_NS && slope ?
+		       (STROBE_TARGET_NS - base) * 100 / slope : 0;
+	ns = strobe_burst(1000);
+	release_pins();
+
+	LOG_INF("flash strobes %u ns, %u kHz (%u delay loops)", ns, ns ? 1000000 / ns : 0,
+		strobe_loops);
+	if (ns < STROBE_MIN_NS || ns > STROBE_MAX_NS) {
+		LOG_ERR("flash strobes out of range (257-476 kHz): erase and write refused");
+		return -ERANGE;
+	}
+	return 0;
+}
+
+static void tclk_strobes(uint32_t n)
+{
+	tclk_saved ? slot_tmsldh() : slot(0);
+	strobe_burst(n); /* TDI slot, SBWTCK high */
+	slot(1);
+	slot_tdo();
+	tclk_saved = true;
+}
+#endif /* CONFIG_SBW_FLASH_WRITE */
+
 static uint16_t start_jtag(void)
 {
 	drive_pins();
@@ -305,9 +373,9 @@ static void release_cpu(void)
 	set_tclk(1);
 }
 
-static void write_word(uint16_t addr, uint16_t data)
+/* Word write, CPU must already be halted */
+static void write_halted(uint16_t addr, uint16_t data)
 {
-	halt_cpu();
 	set_tclk(0);
 	ir_shift(IR_CNTRL_SIG_16BIT);
 	dr_shift16(0x2408); /* word write */
@@ -316,6 +384,12 @@ static void write_word(uint16_t addr, uint16_t data)
 	ir_shift(IR_DATA_TO_ADDR);
 	dr_shift16(data);
 	set_tclk(1);
+}
+
+static void write_word(uint16_t addr, uint16_t data)
+{
+	halt_cpu();
+	write_halted(addr, data);
 	release_cpu();
 }
 
@@ -336,6 +410,70 @@ uint16_t jtag430_read_word(uint16_t addr)
 	set_tclk(1);
 	return v;
 }
+
+#ifdef CONFIG_SBW_FLASH_WRITE
+#define FCTL1 0x0128
+#define FCTL2 0x012A
+#define FCTL3 0x012C
+
+#define FCTL1_OFF      0xA500
+#define FCTL1_WRT      0xA540
+#define FCTL2_MCLK     0xA540 /* clock = MCLK (TCLK strobes), divider 1 */
+/* FCTL3: bit 6 must stay 0 in both values. Writing it as 1 toggles LOCKA, which unlocks info
+ * segment A and its factory clock calibration. */
+#define FCTL3_UNLOCK   0xA500
+#define FCTL3_LOCK     0xA510
+
+static void flash_unlock(uint16_t fctl1)
+{
+	write_halted(FCTL1, fctl1);
+	write_halted(FCTL2, FCTL2_MCLK);
+	write_halted(FCTL3, FCTL3_UNLOCK);
+}
+
+static void flash_lock(void)
+{
+	write_halted(FCTL1, FCTL1_OFF);
+	write_halted(FCTL3, FCTL3_LOCK);
+}
+
+/* Write one word to flash, then clock the timing generator until the operation ends */
+static void flash_op(uint16_t addr, uint16_t data, uint32_t strobes)
+{
+	write_halted(addr, data);
+	set_tclk(0);
+	ir_shift(IR_CNTRL_SIG_16BIT);
+	dr_shift16(0x2409); /* back to read */
+	tclk_strobes(strobes);
+}
+
+int jtag430_erase(enum jtag430_erase_mode mode, uint16_t addr)
+{
+	if (addr < JTAG430_MAIN_START ||
+	    (mode != JTAG430_ERASE_SEGMENT && mode != JTAG430_ERASE_MAIN)) {
+		return -EINVAL;
+	}
+	flash_unlock(mode);
+	flash_op(addr & ~1U, 0x55AA, mode == JTAG430_ERASE_MAIN ? 10600 : 4820);
+	flash_lock();
+	return 0;
+}
+
+int jtag430_write(uint16_t addr, const uint16_t *words, size_t n)
+{
+	if (addr < JTAG430_MAIN_START || (addr & 1) || n > (0x10000U - addr) / 2) {
+		return -EINVAL;
+	}
+	flash_unlock(FCTL1_WRT);
+	for (size_t i = 0; i < n; i++) {
+		if (words[i] != 0xFFFF) {
+			flash_op(addr + 2 * i, words[i], 35);
+		}
+	}
+	flash_lock();
+	return 0;
+}
+#endif /* CONFIG_SBW_FLASH_WRITE */
 
 static bool fuse_blown(void)
 {
@@ -380,6 +518,11 @@ int jtag430_get_device(uint16_t *dev_id)
 	if (check_timing()) {
 		return -ETIME;
 	}
+#ifdef CONFIG_SBW_FLASH_WRITE
+	if (check_strobes()) {
+		return -ERANGE;
+	}
+#endif
 
 	for (i = 0; i < MAX_ENTRY_TRY; i++) {
 		stop_jtag();
