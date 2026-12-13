@@ -8,4 +8,28 @@ config SBW_HALF_PERIOD_NS
 	  two delays plus a GPIO read. Use 0 on slow MCUs where GPIO calls alone
 	  take about 1 us.
 
+config SBW_FLASH_IMAGE
+	string "Raw image to write to main flash (absolute path)"
+	default ""
+	help
+	  Raw .bin of exactly 8192 bytes, for 0xE000-0xFFFF. When set, the probe
+	  erases and writes the target's main flash instead of dumping it.
+
+config SBW_SEGMENT_TEST
+	bool "Write then erase one blank flash segment (0xFC00-0xFDFF)"
+	help
+	  Checks erase and write on a segment that the target does not use. Stops
+	  if the segment is not blank.
+
+config SBW_FLASH_WRITE
+	def_bool SBW_FLASH_IMAGE != "" || SBW_SEGMENT_TEST
+
+config SBW_EXPECT_TLV
+	hex "Expected word at 0x10C0 of the target"
+	range 0x0 0xFFFF
+	default 0x0
+	help
+	  Checksum of the factory calibration, which differs between chips. Nothing
+	  is erased or written unless it matches. Required to erase or write.
+
 source "Kconfig.zephyr"

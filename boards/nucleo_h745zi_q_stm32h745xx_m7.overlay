@@ -1,0 +1,7 @@
+/ {
+	zephyr,user {
+		/* D3 -> target TEST/SBWTCK, D2 -> target RST/SBWTDIO */
+		sbwtck-gpios = <&gpioe 13 GPIO_ACTIVE_HIGH>;
+		sbwtdio-gpios = <&gpiog 14 GPIO_ACTIVE_HIGH>;
+	};
+};
