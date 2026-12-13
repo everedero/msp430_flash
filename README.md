@@ -1,4 +1,4 @@
-# Zephyr MSP430 dump tool
+# Zephyr MSP430 flash tool
 
 Reads the flash of an MSP430 with the original CPU core (1xx/2xx/4xx, JTAG ID 0x89,
 e.g. MSP430G2xx) over Spy-Bi-Wire.
@@ -12,8 +12,7 @@ It prints the info memory (0x1000–0x10FF) and main flash (0xE000–0xFFFF) as 
 It can also erase and write main flash, as a build option (see "Write main flash"). The default
 build only reads.
 
-This is a port of TI SLAU320 Replicator430. Info flash erase and write, mass erase and e-fuse
-blowing are not provided.
+This is a port of TI SLAU320 Replicator430.
 
 This whole project was vibe-coded, do not use for reference.
 
